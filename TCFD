@@ -1,0 +1,780 @@
+"""
+TCFD Physical Risk Assessment - CCKP Climate Data Fetcher (ENHANCED)
+Includes ALL available climate variables from CCKP data dictionary
+Aligned with climate risk assessment methodology for financial disclosures
+"""
+
+import requests
+import pandas as pd
+import json
+from itertools import product as itertools_product
+import time
+from typing import List, Dict, Any
+import os
+from datetime import datetime
+
+class TCFDClimateDataFetcherEnhanced:
+    """
+    Fetch TCFD-aligned climate data from World Bank CCKP API
+    Enhanced version with ALL available climate variables
+    """
+    
+    BASE_URL = "https://cckpapi.worldbank.org/cckp/v1"
+    
+    # Country ISO codes (ISO 3166-1 alpha-3)
+    COUNTRIES = {
+        'Netherlands': 'NLD',
+        'Belgium': 'BEL',
+        'Germany': 'DEU',
+        'Portugal': 'PRT',
+        'USA': 'USA'
+    }
+    
+    # Sub-national regions
+    SUBNATIONAL_REGIONS = {
+        'Flevoland': 'NLD.1772159',
+        'Zuid-Holland': 'NLD.1772169',
+        'Overijssel': 'NLD.1772166',
+        'Utrecht': 'NLD.1772167',
+        'Wallonie': 'BEL.27602',
+        'Nordrhein-Westfalen': 'DEU.931317',
+        'Leiria': 'PRT.1992405',
+        'Maryland': 'USA.2593234'
+    }
+    
+    # TCFD-aligned climate scenarios
+    SCENARIOS = {
+        'historical': 'Historical baseline',
+        'ssp126': 'Low emissions (Paris-aligned, <2°C)',
+        'ssp245': 'Medium emissions (Current policies)',
+        'ssp585': 'High emissions (Business as usual)'
+    }
+    
+    # TCFD time horizons
+    TIME_PERIODS = {
+        '1995-2014': 'Historical baseline',
+        '2020-2039': 'Near-term (2030 horizon)',
+        '2040-2059': 'Medium-term (2050 horizon)',
+        '2080-2099': 'Long-term (2100 horizon)'
+    }
+    
+    # COMPLETE climate variables organized by category
+    # Based on CCKP data dictionary
+    CLIMATE_VARIABLES = {
+        # ===== CORE TEMPERATURE VARIABLES =====
+        'temperature_core': {
+            'variables': ['tas', 'tasmax', 'tasmin'],
+            'description': 'Core temperature metrics (mean, max, min)',
+            'priority': 'essential'
+        },
+        
+        # ===== CORE PRECIPITATION VARIABLES =====
+        'precipitation_core': {
+            'variables': ['pr'],
+            'description': 'Total precipitation',
+            'priority': 'essential'
+        },
+        
+        # ===== HEAT STRESS - HOT DAYS =====
+        'heat_hot_days': {
+            'variables': ['hd30', 'hd35', 'hd40', 'hd42', 'hd45', 'hd50'],
+            'description': 'Hot days at various temperature thresholds (30-50°C)',
+            'priority': 'high'
+        },
+        
+        # ===== HEAT STRESS - TROPICAL NIGHTS =====
+        'heat_tropical_nights': {
+            'variables': ['tr', 'tr23', 'tr26', 'tr29', 'tr32'],
+            'description': 'Tropical nights at various temperature thresholds (20-32°C)',
+            'priority': 'high'
+        },
+        
+        # ===== HEAT STRESS - HEAT INDEX =====
+        'heat_index': {
+            'variables': ['hi35', 'hi37', 'hi39', 'hi41'],
+            'description': 'Heat index (apparent temperature with humidity)',
+            'priority': 'high'
+        },
+        
+        # ===== HEAT STRESS - RISK CATEGORIZATIONS =====
+        'heat_risk_categories': {
+            'variables': ['hdcat', 'trcat', 'hicat', 'hdtr', 'hdtrhi', 
+                         'hdtrhipopdensitycat', 'hdtrpopdensitycat'],
+            'description': 'Heat risk categorization indices',
+            'priority': 'medium'
+        },
+        
+        # ===== COLD STRESS =====
+        'cold_stress': {
+            'variables': ['fd', 'id', 'csdi'],
+            'description': 'Frost days, ice days, cold spell duration',
+            'priority': 'medium'
+        },
+        
+        # ===== TEMPERATURE EXTREMES =====
+        'temperature_extremes': {
+            'variables': ['tnn', 'txx', 'wsdi', 'sd'],
+            'description': 'Temperature extremes and warm spell duration',
+            'priority': 'high'
+        },
+        
+        # ===== PRECIPITATION EXTREMES - HEAVY RAIN =====
+        'precipitation_heavy': {
+            'variables': ['r20mm', 'r50mm', 'rx1day', 'rx5day', 'rxmonth'],
+            'description': 'Heavy precipitation events (flood risk)',
+            'priority': 'high'
+        },
+        
+        # ===== PRECIPITATION EXTREMES - DRY/WET SPELLS =====
+        'precipitation_spells': {
+            'variables': ['cdd', 'cwd', 'r95ptot'],
+            'description': 'Consecutive dry/wet days and extreme precipitation',
+            'priority': 'high'
+        },
+        
+        # ===== DROUGHT INDICES =====
+        'drought': {
+            'variables': ['spei12'],
+            'description': 'Standardized Precipitation Evapotranspiration Index',
+            'priority': 'high'
+        },
+        
+        # ===== AGRICULTURE & GROWING SEASON =====
+        'agriculture': {
+            'variables': ['gsl', 'gslstart', 'gslend'],
+            'description': 'Growing season length and timing',
+            'priority': 'medium'
+        },
+        
+        # ===== ENERGY DEMAND =====
+        'energy': {
+            'variables': ['cdd65', 'hdd65'],
+            'description': 'Cooling and heating degree days',
+            'priority': 'medium'
+        },
+        
+        # ===== HUMIDITY & WET BULB =====
+        'humidity': {
+            'variables': ['hurs', 'wbt'],
+            'description': 'Relative humidity and wet bulb temperature',
+            'priority': 'medium'
+        },
+        
+        # ===== HEALTH IMPACTS =====
+        'health': {
+            'variables': ['tx84rr'],
+            'description': 'Temperature-based excess mortality risk',
+            'priority': 'medium'
+        },
+        
+        # ===== TROPICAL CYCLONES =====
+        'tropical_cyclones': {
+            'variables': ['tcts', 'tcminor', 'tcmajor', 'tccat1', 'tccat2', 
+                         'tccat3', 'tccat4', 'tccat5'],
+            'description': 'Tropical cyclone frequency and intensity',
+            'priority': 'low'  # Region-specific
+        },
+        
+        # ===== SOCIOECONOMIC =====
+        'socioeconomic': {
+            'variables': ['popcount', 'popdensity', 'pov190', 'pov320', 'pov550'],
+            'description': 'Population and poverty data',
+            'priority': 'low'  # Not climate projections
+        }
+    }
+    
+    # Data products
+    PRODUCTS = ['climatology', 'anomaly']
+    
+    # Aggregations
+    AGGREGATIONS = ['annual', 'monthly']
+    
+    # Statistical measures
+    PERCENTILES = ['p10', 'median', 'p90']
+    
+    # Collections
+    COLLECTIONS = ['cmip6-x0.25']
+    
+    def __init__(self, output_dir: str = './tcfd_climate_data'):
+        """Initialize the TCFD climate data fetcher"""
+        self.output_dir = output_dir
+        os.makedirs(output_dir, exist_ok=True)
+        self.session = requests.Session()
+        self.all_data = []
+        self.failed_requests = []
+        self.variable_availability = {}  # Track which variables are available
+        
+    def build_api_url(self, collection: str, variables: List[str],
+                      product: str, aggregation: str, period: str, 
+                      percentile: str, scenario: str, geocode: str) -> str:
+        """Build the CCKP API URL"""
+        variable_str = ','.join(variables)
+        
+        url_parts = [
+            collection,
+            'climatology',
+            variable_str,
+            product,
+            aggregation,
+            period,
+            percentile,
+            scenario,
+            'ensemble',
+            'all',
+            'mean'
+        ]
+        
+        url_path = '_'.join(url_parts)
+        full_url = f"{self.BASE_URL}/{url_path}/{geocode}"
+        
+        return full_url
+    
+    def fetch_data(self, url: str, geocode: str, location_name: str,
+                   params: Dict[str, Any]) -> List[Dict]:
+        """Fetch data from a single API endpoint with error handling"""
+        
+        try:
+            response = self.session.get(url, params={'_format': 'json'}, timeout=60)
+            
+            if response.status_code == 200:
+                response_json = response.json()
+                
+                if not isinstance(response_json, dict) or 'data' not in response_json:
+                    self.failed_requests.append({
+                        'location': location_name,
+                        'geocode': geocode,
+                        'url': url,
+                        'reason': 'Unexpected response structure',
+                        **params
+                    })
+                    return []
+                
+                data_section = response_json.get('data', {})
+                
+                if not data_section or data_section == []:
+                    self.failed_requests.append({
+                        'location': location_name,
+                        'geocode': geocode,
+                        'url': url,
+                        'reason': 'Empty data section',
+                        **params
+                    })
+                    return []
+                
+                records = []
+                variables_list = params['variables'].split(',')
+                
+                # Track variable availability
+                for var in variables_list:
+                    var_key = f"{var}_{params['scenario']}_{params['period']}"
+                    if var_key not in self.variable_availability:
+                        self.variable_availability[var_key] = {'success': 0, 'fail': 0}
+                
+                if len(variables_list) == 1:
+                    # Single variable case
+                    if geocode in data_section and isinstance(data_section[geocode], dict):
+                        climate_values = data_section[geocode]
+                        
+                        record = {
+                            'location_name': location_name,
+                            'geocode': geocode,
+                            'collection': params['collection'],
+                            'variable_group': params['variable_group'],
+                            'variables': params['variables'],
+                            'product': params['product'],
+                            'aggregation': params['aggregation'],
+                            'period': params['period'],
+                            'percentile': params['percentile'],
+                            'scenario': params['scenario'],
+                            'scenario_description': self.SCENARIOS.get(params['scenario'], ''),
+                            'period_description': self.TIME_PERIODS.get(params['period'], ''),
+                            'fetch_timestamp': datetime.now().isoformat(),
+                            'climate_data': json.dumps(climate_values)
+                        }
+                        
+                        if climate_values:
+                            first_key = list(climate_values.keys())[0]
+                            record['sample_date'] = first_key
+                            record['sample_value'] = climate_values[first_key]
+                            
+                            # Track success
+                            var_key = f"{variables_list[0]}_{params['scenario']}_{params['period']}"
+                            self.variable_availability[var_key]['success'] += 1
+                        
+                        records.append(record)
+                        print(f"    ✓ {location_name}: {params['variables']} ({len(climate_values)} values)")
+                    else:
+                        var_key = f"{variables_list[0]}_{params['scenario']}_{params['period']}"
+                        self.variable_availability[var_key]['fail'] += 1
+                
+                else:
+                    # Multiple variables case
+                    for variable in variables_list:
+                        var_key = f"{variable}_{params['scenario']}_{params['period']}"
+                        
+                        if variable in data_section:
+                            var_data = data_section[variable]
+                            if geocode in var_data and isinstance(var_data[geocode], dict):
+                                climate_values = var_data[geocode]
+                                
+                                record = {
+                                    'location_name': location_name,
+                                    'geocode': geocode,
+                                    'collection': params['collection'],
+                                    'variable_group': params['variable_group'],
+                                    'variable': variable,
+                                    'variables': params['variables'],
+                                    'product': params['product'],
+                                    'aggregation': params['aggregation'],
+                                    'period': params['period'],
+                                    'percentile': params['percentile'],
+                                    'scenario': params['scenario'],
+                                    'scenario_description': self.SCENARIOS.get(params['scenario'], ''),
+                                    'period_description': self.TIME_PERIODS.get(params['period'], ''),
+                                    'fetch_timestamp': datetime.now().isoformat(),
+                                    'climate_data': json.dumps(climate_values)
+                                }
+                                
+                                if climate_values:
+                                    first_key = list(climate_values.keys())[0]
+                                    record['sample_date'] = first_key
+                                    record['sample_value'] = climate_values[first_key]
+                                    
+                                    self.variable_availability[var_key]['success'] += 1
+                                
+                                records.append(record)
+                            else:
+                                self.variable_availability[var_key]['fail'] += 1
+                        else:
+                            self.variable_availability[var_key]['fail'] += 1
+                    
+                    if records:
+                        print(f"    ✓ {location_name}: {params['variable_group']} ({len(records)} variables)")
+                
+                return records
+                
+            else:
+                self.failed_requests.append({
+                    'location': location_name,
+                    'geocode': geocode,
+                    'url': url,
+                    'status_code': response.status_code,
+                    'reason': f'HTTP {response.status_code}',
+                    **params
+                })
+                return []
+                
+        except Exception as e:
+            self.failed_requests.append({
+                'location': location_name,
+                'geocode': geocode,
+                'url': url,
+                'reason': f'Exception: {str(e)}',
+                **params
+            })
+            return []
+    
+    def get_variable_groups_by_priority(self, priority_level: str = 'essential'):
+        """
+        Get variable groups filtered by priority
+        
+        Args:
+            priority_level: 'essential', 'high', 'medium', 'low', or 'all'
+        """
+        priority_map = {
+            'essential': ['essential'],
+            'high': ['essential', 'high'],
+            'medium': ['essential', 'high', 'medium'],
+            'low': ['essential', 'high', 'medium', 'low'],
+            'all': ['essential', 'high', 'medium', 'low']
+        }
+        
+        allowed_priorities = priority_map.get(priority_level, ['essential'])
+        
+        filtered_groups = {}
+        for group_name, group_info in self.CLIMATE_VARIABLES.items():
+            if group_info['priority'] in allowed_priorities:
+                filtered_groups[group_name] = group_info['variables']
+        
+        return filtered_groups
+    
+    def fetch_tcfd_scenarios(self, location_type: str = 'both',
+                            priority: str = 'high',
+                            test_mode: bool = False,
+                            batch_size: int = 3):
+        """
+        Fetch TCFD-aligned climate scenarios
+        
+        Args:
+            location_type: 'countries', 'regions', or 'both'
+            priority: 'essential', 'high', 'medium', 'low', or 'all'
+            test_mode: If True, only fetches one variable group per location for testing
+            batch_size: Number of variables to fetch together (smaller = more reliable)
+        """
+        
+        # Determine locations
+        locations = {}
+        if location_type in ['countries', 'both']:
+            locations.update(self.COUNTRIES)
+        if location_type in ['regions', 'both']:
+            locations.update(self.SUBNATIONAL_REGIONS)
+        
+        # Get variable groups based on priority
+        variable_groups = self.get_variable_groups_by_priority(priority)
+        
+        # Test mode: only first group
+        if test_mode:
+            first_key = list(variable_groups.keys())[0]
+            variable_groups = {first_key: variable_groups[first_key]}
+            print("\n⚠ TEST MODE: Only fetching first variable group")
+        
+        # Configuration
+        aggregations = ['annual']
+        percentiles = ['p10', 'median', 'p90']
+        products = self.PRODUCTS
+        scenarios = list(self.SCENARIOS.keys())
+        periods = list(self.TIME_PERIODS.keys())
+        
+        # Calculate valid scenario-period combinations
+        valid_combinations = []
+        for scenario in scenarios:
+            for period in periods:
+                if scenario == 'historical' and period == '1995-2014':
+                    valid_combinations.append((scenario, period))
+                elif scenario != 'historical' and period != '1995-2014':
+                    valid_combinations.append((scenario, period))
+        
+        # Estimate requests
+        total_groups = len(variable_groups)
+        total_requests = (len(locations) * total_groups * len(products) * 
+                         len(aggregations) * len(percentiles) * len(valid_combinations))
+        
+        print("\n" + "="*80)
+        print("TCFD PHYSICAL RISK - ENHANCED CLIMATE DATA COLLECTION")
+        print("="*80)
+        print(f"\nPriority level: {priority.upper()}")
+        print(f"Total API requests: {total_requests}")
+        print(f"Estimated time (2 req/sec): {total_requests/2/60:.1f} minutes")
+        print(f"\nLocations: {len(locations)}")
+        print(f"Variable groups: {len(variable_groups)}")
+        print(f"Total unique variables: {sum(len(vars) for vars in variable_groups.values())}")
+        print("="*80 + "\n")
+        
+        request_count = 0
+        success_count = 0
+        
+        # Main data collection loop
+        for location_name, geocode in locations.items():
+            print(f"\n{'='*80}")
+            print(f"Location: {location_name} ({geocode})")
+            print(f"{'='*80}")
+            
+            for var_group_name, variables_list in variable_groups.items():
+                group_info = self.CLIMATE_VARIABLES[var_group_name]
+                print(f"\n{var_group_name}")
+                print(f"  Description: {group_info['description']}")
+                print(f"  Priority: {group_info['priority']}")
+                print(f"  Variables: {', '.join(variables_list)}")
+                
+                # Split variables into batches
+                for i in range(0, len(variables_list), batch_size):
+                    batch_vars = variables_list[i:i+batch_size]
+                    
+                    for product, aggregation, percentile, (scenario, period) in itertools_product(
+                        products, aggregations, percentiles, valid_combinations
+                    ):
+                        request_count += 1
+                        
+                        # Build URL
+                        url = self.build_api_url(
+                            self.COLLECTIONS[0], batch_vars, product, aggregation,
+                            period, percentile, scenario, geocode
+                        )
+                        
+                        # Prepare parameters
+                        params = {
+                            'collection': self.COLLECTIONS[0],
+                            'variable_group': var_group_name,
+                            'variables': ','.join(batch_vars),
+                            'product': product,
+                            'aggregation': aggregation,
+                            'period': period,
+                            'percentile': percentile,
+                            'scenario': scenario
+                        }
+                        
+                        # Fetch data
+                        records = self.fetch_data(url, geocode, location_name, params)
+                        if records:
+                            self.all_data.extend(records)
+                            success_count += 1
+                        
+                        # Progress update
+                        if request_count % 20 == 0:
+                            print(f"\n  Progress: {request_count}/{total_requests} requests "
+                                  f"({success_count} successful, {len(self.failed_requests)} failed)")
+                        
+                        # Rate limiting
+                        time.sleep(0.5)
+        
+        print(f"\n{'='*80}")
+        print("COLLECTION COMPLETE")
+        print(f"{'='*80}")
+        print(f"Total requests: {request_count}")
+        print(f"Successful: {success_count}")
+        print(f"Failed: {len(self.failed_requests)}")
+        print(f"Data records collected: {len(self.all_data)}")
+        print(f"{'='*80}\n")
+        
+        # Print variable availability report
+        self.print_variable_availability()
+    
+    def print_variable_availability(self):
+        """Print report of which variables were successfully fetched"""
+        if not self.variable_availability:
+            return
+        
+        print("\n" + "="*80)
+        print("VARIABLE AVAILABILITY REPORT")
+        print("="*80)
+        
+        # Group by variable
+        var_stats = {}
+        for var_key, stats in self.variable_availability.items():
+            var_name = var_key.rsplit('_', 2)[0]
+            if var_name not in var_stats:
+                var_stats[var_name] = {'success': 0, 'fail': 0}
+            var_stats[var_name]['success'] += stats['success']
+            var_stats[var_name]['fail'] += stats['fail']
+        
+        # Sort by success rate
+        sorted_vars = sorted(var_stats.items(), 
+                           key=lambda x: x[1]['success']/(x[1]['success']+x[1]['fail']+0.001),
+                           reverse=True)
+        
+        print("\nVariable Name        Success  Failed  Success Rate")
+        print("-" * 80)
+        for var, stats in sorted_vars:
+            total = stats['success'] + stats['fail']
+            rate = stats['success'] / total * 100 if total > 0 else 0
+            print(f"{var:20} {stats['success']:7}  {stats['fail']:6}  {rate:6.1f}%")
+        
+        print("="*80 + "\n")
+    
+    def save_to_csv(self, split_by_location: bool = True):
+        """Save collected data to CSV files"""
+        if not self.all_data:
+            print("⚠ No data to save!")
+            return None
+        
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        df = pd.DataFrame(self.all_data)
+        
+        saved_files = []
+        
+        if split_by_location:
+            countries_dir = os.path.join(self.output_dir, 'countries')
+            regions_dir = os.path.join(self.output_dir, 'subnational_regions')
+            os.makedirs(countries_dir, exist_ok=True)
+            os.makedirs(regions_dir, exist_ok=True)
+            
+            print("\n" + "="*80)
+            print("SAVING DATA BY LOCATION")
+            print("="*80)
+            
+            for location_name in sorted(df['location_name'].unique()):
+                location_df = df[df['location_name'] == location_name]
+                geocode = location_df['geocode'].iloc[0]
+                
+                is_country = geocode in self.COUNTRIES.values()
+                
+                if is_country:
+                    safe_name = location_name.replace(' ', '_')
+                    filename = f'{safe_name}_{geocode}_{timestamp}.csv'
+                    filepath = os.path.join(countries_dir, filename)
+                else:
+                    safe_name = location_name.replace(' ', '_').replace('-', '_')
+                    filename = f'{safe_name}_{geocode}_{timestamp}.csv'
+                    filepath = os.path.join(regions_dir, filename)
+                
+                location_df.to_csv(filepath, index=False, encoding='utf-8')
+                saved_files.append(filepath)
+                
+                print(f"  ✓ {location_name:30} → {os.path.basename(filepath)} ({len(location_df)} records)")
+            
+            combined_file = os.path.join(self.output_dir, f'all_locations_{timestamp}.csv')
+            df.to_csv(combined_file, index=False, encoding='utf-8')
+            saved_files.append(combined_file)
+            
+            print(f"\n  ✓ Combined file → {os.path.basename(combined_file)} ({len(df)} records)")
+            
+        else:
+            filename = f'tcfd_climate_data_{timestamp}.csv'
+            filepath = os.path.join(self.output_dir, filename)
+            df.to_csv(filepath, index=False, encoding='utf-8')
+            saved_files.append(filepath)
+            
+            print(f"\n✓ Data saved to: {filepath}")
+            print(f"  Records: {len(df)}")
+        
+        print("="*80)
+        
+        return saved_files
+    
+    def save_failed_requests(self):
+        """Save log of failed requests"""
+        if not self.failed_requests:
+            print("\n✓ No failed requests to log")
+            return None
+        
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f'failed_requests_{timestamp}.csv'
+        filepath = os.path.join(self.output_dir, filename)
+        
+        df_failed = pd.DataFrame(self.failed_requests)
+        df_failed.to_csv(filepath, index=False, encoding='utf-8')
+        
+        print(f"\n⚠ Failed requests log: {filepath}")
+        print(f"  Total failures: {len(df_failed)}")
+        
+        return filepath
+    
+    def create_tcfd_report(self):
+        """Create TCFD-aligned summary report"""
+        if not self.all_data:
+            print("⚠ No data to summarize!")
+            return None
+        
+        df = pd.DataFrame(self.all_data)
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        report_file = os.path.join(self.output_dir, f'tcfd_summary_{timestamp}.txt')
+        
+        with open(report_file, 'w', encoding='utf-8') as f:
+            f.write("="*80 + "\n")
+            f.write("TCFD PHYSICAL RISK ASSESSMENT - ENHANCED DATA SUMMARY\n")
+            f.write("="*80 + "\n\n")
+            
+            f.write(f"Report Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"Total Records: {len(df):,}\n\n")
+            
+            f.write("LOCATIONS COVERED:\n")
+            f.write("-"*80 + "\n")
+            for location in sorted(df['location_name'].unique()):
+                geocode = df[df['location_name']==location]['geocode'].iloc[0]
+                count = len(df[df['location_name']==location])
+                f.write(f"  {location:30} ({geocode:15}) {count:6,} records\n")
+            
+            f.write("\n" + "="*80 + "\n")
+            f.write("VARIABLE GROUPS:\n")
+            f.write("-"*80 + "\n")
+            for var_group in sorted(df['variable_group'].unique()):
+                count = len(df[df['variable_group']==var_group])
+                if var_group in self.CLIMATE_VARIABLES:
+                    desc = self.CLIMATE_VARIABLES[var_group]['description']
+                    f.write(f"  {var_group:30} {count:6,} records\n")
+                    f.write(f"    {desc}\n")
+                else:
+                    f.write(f"  {var_group:30} {count:6,} records\n")
+            
+            f.write("\n" + "="*80 + "\n")
+            f.write("UNIQUE VARIABLES COLLECTED:\n")
+            f.write("-"*80 + "\n")
+            if 'variable' in df.columns:
+                unique_vars = sorted(df['variable'].dropna().unique())
+            else:
+                # Extract from 'variables' column
+                all_vars = set()
+                for vars_str in df['variables'].unique():
+                    all_vars.update(vars_str.split(','))
+                unique_vars = sorted(all_vars)
+            
+            f.write(f"Total unique variables: {len(unique_vars)}\n")
+            f.write(f"Variables: {', '.join(unique_vars)}\n")
+            
+            if len(self.failed_requests) > 0:
+                f.write("\n" + "="*80 + "\n")
+                f.write("FAILED REQUESTS:\n")
+                f.write("-"*80 + "\n")
+                f.write(f"Total failed: {len(self.failed_requests)}\n\n")
+                
+                df_failed = pd.DataFrame(self.failed_requests)
+                reason_counts = df_failed['reason'].value_counts()
+                for reason, count in reason_counts.items():
+                    f.write(f"  {reason}: {count} requests\n")
+        
+        print(f"✓ TCFD summary report: {report_file}")
+        return report_file
+
+
+def main():
+    """Main execution for enhanced TCFD climate data collection"""
+    
+    print("\n" + "="*80)
+    print("TCFD PHYSICAL RISK ASSESSMENT - ENHANCED DATA FETCHER")
+    print("World Bank Climate Change Knowledge Portal (CCKP) API")
+    print("="*80)
+    
+    print("\nTHIS ENHANCED VERSION INCLUDES:")
+    print("  ✓ ALL available climate variables from CCKP")
+    print("  ✓ Heat stress indices (hot days, tropical nights, heat index)")
+    print("  ✓ Cold stress indices (frost days, ice days)")
+    print("  ✓ Precipitation extremes (heavy rain, dry/wet spells)")
+    print("  ✓ Drought indices (SPEI)")
+    print("  ✓ Growing season metrics")
+    print("  ✓ Energy demand indicators")
+    print("  ✓ Health impact metrics")
+    print("  ✓ Variable availability tracking")
+    
+    print("\n" + "="*80)
+    print("PRIORITY LEVELS:")
+    print("  1. ESSENTIAL  - Core temperature & precipitation only (~100 requests)")
+    print("  2. HIGH       - + Heat stress, extremes, floods (~400 requests)")
+    print("  3. MEDIUM     - + Cold stress, agriculture, energy (~600 requests)")
+    print("  4. LOW        - + All variables including tropical cyclones (~800+ requests)")
+    print("  5. TEST       - One variable group only for testing (~50 requests)")
+    
+    mode = input("\nSelect priority level (1-5) [default: 2]: ").strip() or "2"
+    
+    priority_map = {
+        '1': 'essential',
+        '2': 'high',
+        '3': 'medium',
+        '4': 'low',
+        '5': 'test'
+    }
+    
+    priority = priority_map.get(mode, 'high')
+    test_mode = (mode == '5')
+    
+    # Initialize fetcher
+    fetcher = TCFDClimateDataFetcherEnhanced()
+    
+    # Fetch data
+    print("\nStarting enhanced TCFD climate data collection...")
+    fetcher.fetch_tcfd_scenarios(
+        location_type='both', 
+        priority=priority,
+        test_mode=test_mode,
+        batch_size=3  # Smaller batches for better reliability
+    )
+    
+    # Save results
+    csv_files = fetcher.save_to_csv(split_by_location=True)
+    fetcher.save_failed_requests()
+    report_file = fetcher.create_tcfd_report()
+    
+    print("\n" + "="*80)
+    print("✓ ENHANCED TCFD CLIMATE DATA COLLECTION COMPLETE")
+    print("="*80)
+    print(f"\nFiles created in: {fetcher.output_dir}/")
+    if csv_files:
+        print(f"  - {len(csv_files)} CSV files (by location + combined)")
+    if report_file:
+        print(f"  - TCFD summary report with variable availability")
+    if fetcher.failed_requests:
+        print(f"  - Failed requests log for troubleshooting")
+    print("\n" + "="*80 + "\n")
+
+
+if __name__ == "__main__":
+    main()
